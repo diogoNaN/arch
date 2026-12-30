@@ -1,0 +1,179 @@
+#!/bin/bash
+# Arch Linux installer: UEFI, GPT, ext4, systemd-boot, GNOME, NVIDIA (Turing+)
+set -o pipefail
+
+# ---------- Settings ----------
+HOSTNAME_PC="arch-pc"
+TIMEZONE="America/Sao_Paulo"
+VARS=/tmp/inst_vars
+
+# ---------- Packages ----------
+BASE=(base base-devel linux linux-firmware networkmanager nano zram-generator)
+VIDEO=(nvidia-open lib32-nvidia-utils libva-nvidia-driver)
+GNOME=(gdm gnome-control-center gnome-console gnome-text-editor gnome-tweaks
+       gnome-shell-extensions extension-manager gnome-keyring gnome-disk-utility
+       gnome-calculator nautilus loupe papers file-roller resources xdg-user-dirs-gtk
+       gvfs-mtp pipewire-pulse noto-fonts-emoji mpv)
+TOOLS=(git zsh zsh-autosuggestions)
+DEV=(code nodejs npm yarn docker docker-buildx docker-compose)
+GAMES=(steam)
+AUR=(brave-bin heroic-games-launcher-bin)
+
+export NEWT_COLORS='root=,black; window=,white; border=black,white; title=blue,white; button=black,cyan; actbutton=white,blue; listbox=black,white; actlistbox=white,blue'
+R="\e[0m"; Y="\e[1;33m"; G="\e[1;32m"; E="\e[1;31m"; C="\e[1;36m"
+
+pause() { echo -e "\n${Y}Press [ENTER] to continue...${R}"; read -r _ < /dev/tty; }
+
+# Shows the command, runs it, and offers a retry if it fails
+confirm() {
+    local cmd="$1" ans
+    SKIPPED=0
+    echo -e "\n${C}NEXT:${R} $cmd"
+    read -rp "[ENTER] Run | [N] Skip: " ans < /dev/tty
+    [[ $ans =~ ^[Nn]$ ]] && { SKIPPED=1; echo -e "${Y}[SKIPPED]${R}"; return 0; }
+    until eval "$cmd"; do
+        echo -e "${E}[FAILED]${R}"
+        read -rp "[R] Retry | [ENTER] Back to menu: " ans < /dev/tty
+        [[ $ans =~ ^[Rr]$ ]] || return 1
+    done
+    echo -e "${G}[OK]${R}"
+}
+
+load_disk() {
+    [[ -f $VARS ]] || { echo -e "${E}Run step 3 first.${R}"; return 1; }
+    source "$VARS"
+}
+
+need_mount() {
+    mountpoint -q /mnt && mountpoint -q /mnt/boot ||
+        { echo -e "${E}Run step 4 first (/mnt not mounted).${R}"; return 1; }
+}
+
+do_prep() {
+    confirm "loadkeys br-abnt2" &&
+    confirm "timedatectl set-ntp true" &&
+    confirm "ping -c 2 archlinux.org"
+}
+
+do_mirrors() {
+    confirm "sed -i '/^#\[multilib\]/,/^#Include/s/^#//' /etc/pacman.conf" &&
+    confirm "reflector --country Brazil --protocol https --age 24 --latest 10 --sort rate --save /etc/pacman.d/mirrorlist" &&
+    confirm "pacman -Sy --noconfirm archlinux-keyring"
+}
+
+do_partition() {
+    local name check part=""
+    rm -f "$VARS"
+    mountpoint -q /mnt && { confirm "umount -R /mnt" || return 1; }
+    lsblk -d -o NAME,SIZE,MODEL,TRAN
+    read -rp "Disk (e.g. sda or nvme0n1): " name < /dev/tty
+    name=${name#/dev/}
+    DISK="/dev/$name"
+    [[ -b $DISK && $(lsblk -dno TYPE "$DISK") == disk ]] || { echo -e "${E}Invalid disk.${R}"; return 1; }
+    echo -e "\n${C}Selected disk:${R}"
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS,MODEL "$DISK"
+    echo -e "${E}ALL DATA on $DISK will be ERASED.${R}"
+    read -rp "Type the disk name again to confirm: " check < /dev/tty
+    [[ $check == "$name" ]] || return 1
+    [[ $DISK =~ [0-9]$ ]] && part="p"
+    confirm "printf '%s\n' 'label: gpt' 'size=1GiB, type=U' 'type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709' | sfdisk --wipe always --wipe-partitions always $DISK" &&
+    [[ $SKIPPED -eq 0 ]] &&
+    printf 'DISK=%s\nESP=%s\nROOT=%s\n' "$DISK" "${DISK}${part}1" "${DISK}${part}2" > "$VARS"
+}
+
+do_mount() {
+    load_disk || return
+    mountpoint -q /mnt && { confirm "umount -R /mnt" || return 1; }
+    confirm "mkfs.fat -F 32 $ESP" &&
+    confirm "mkfs.ext4 -F $ROOT" &&
+    confirm "mount $ROOT /mnt" &&
+    confirm "mount --mkdir -o fmask=0137,dmask=0027 $ESP /mnt/boot"
+}
+
+do_pacstrap() {
+    need_mount || return
+    local ucode=intel-ucode
+    grep -q AuthenticAMD /proc/cpuinfo && ucode=amd-ucode
+    local pkgs=("${BASE[@]}" "$ucode" "${VIDEO[@]}" "${GNOME[@]}" "${TOOLS[@]}" "${DEV[@]}" "${GAMES[@]}")
+    confirm "pacstrap -K /mnt ${pkgs[*]}" &&
+    confirm "sed -i '/^#\[multilib\]/,/^#Include/s/^#//' /mnt/etc/pacman.conf"
+}
+
+do_config() {
+    need_mount || return
+    confirm "genfstab -U /mnt > /mnt/etc/fstab" &&
+    confirm "arch-chroot /mnt ln -sf /usr/share/zoneinfo/$TIMEZONE /etc/localtime" &&
+    confirm "arch-chroot /mnt hwclock --systohc" &&
+    confirm "sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/; s/^#\(pt_BR.UTF-8 UTF-8\)/\1/' /mnt/etc/locale.gen" &&
+    confirm "arch-chroot /mnt locale-gen" &&
+    confirm "echo 'LANG=pt_BR.UTF-8' > /mnt/etc/locale.conf" &&
+    confirm "echo 'KEYMAP=br-abnt2' > /mnt/etc/vconsole.conf" &&
+    confirm "echo '$HOSTNAME_PC' > /mnt/etc/hostname" &&
+    # localectl does not work inside a chroot, so write the files directly
+    confirm "mkdir -p /mnt/etc/X11/xorg.conf.d && printf '%s\n' 'Section \"InputClass\"' ' Identifier \"system-keyboard\"' ' MatchIsKeyboard \"on\"' ' Option \"XkbLayout\" \"br\"' 'EndSection' > /mnt/etc/X11/xorg.conf.d/00-keyboard.conf" &&
+    confirm "mkdir -p /mnt/etc/dconf/profile /mnt/etc/dconf/db/local.d && printf '%s\n' 'user-db:user' 'system-db:local' > /mnt/etc/dconf/profile/user" &&
+    confirm "printf '%s\n' '[org/gnome/desktop/input-sources]' \"sources=[('xkb', 'br')]\" > /mnt/etc/dconf/db/local.d/00-keyboard && arch-chroot /mnt dconf update"
+}
+
+do_services() {
+    need_mount || return
+    confirm "printf '%s\n' '[zram0]' 'zram-size = min(ram / 2, 4096)' > /mnt/etc/systemd/zram-generator.conf" &&
+    confirm "mkdir -p /mnt/etc/mkinitcpio.conf.d && echo 'MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)' > /mnt/etc/mkinitcpio.conf.d/nvidia.conf" &&
+    confirm "arch-chroot /mnt mkinitcpio -P" &&
+    confirm "arch-chroot /mnt systemctl enable NetworkManager gdm systemd-timesyncd fstrim.timer docker.socket"
+}
+
+do_bootloader() {
+    load_disk && need_mount || return
+    local uuid
+    uuid=$(blkid -s UUID -o value "$ROOT")
+    [[ -n $uuid ]] || { echo -e "${E}Root UUID not found.${R}"; return 1; }
+    confirm "arch-chroot /mnt bootctl install" &&
+    confirm "printf '%s\n' 'title Arch Linux' 'linux /vmlinuz-linux' 'initrd /initramfs-linux.img' 'options root=UUID=$uuid rw quiet loglevel=3' > /mnt/boot/loader/entries/arch.conf" &&
+    confirm "printf '%s\n' 'default arch.conf' 'timeout 0' 'console-mode max' 'editor no' > /mnt/boot/loader/loader.conf" &&
+    confirm "arch-chroot /mnt systemctl enable systemd-boot-update.service"
+}
+
+do_users() {
+    need_mount || return
+    local user
+    echo -e "\n${C}ROOT password:${R}"
+    until arch-chroot /mnt passwd < /dev/tty; do :; done
+    read -rp "New username: " user < /dev/tty
+    [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo -e "${E}Invalid username.${R}"; return 1; }
+    confirm "arch-chroot /mnt useradd -m -G wheel,docker -s /bin/zsh $user" &&
+    confirm "echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel && chmod 440 /mnt/etc/sudoers.d/10-wheel" &&
+    confirm "printf '%s\n' 'autoload -Uz compinit && compinit' 'HISTFILE=~/.zsh_history' 'HISTSIZE=10000' 'SAVEHIST=10000' 'source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh' > /mnt/home/$user/.zshrc && arch-chroot /mnt chown $user:$user /home/$user/.zshrc" &&
+    until arch-chroot /mnt passwd "$user" < /dev/tty; do :; done
+}
+
+do_aur() {
+    need_mount || return
+    local user
+    read -rp "Username created in step 9: " user < /dev/tty
+    arch-chroot /mnt id "$user" > /dev/null 2>&1 || { echo -e "${E}User not found.${R}"; return 1; }
+    confirm "arch-chroot /mnt su - $user -c 'rm -rf ~/yay-bin && git clone https://aur.archlinux.org/yay-bin.git ~/yay-bin && cd ~/yay-bin && makepkg -si' < /dev/tty" &&
+    confirm "arch-chroot /mnt su - $user -c 'yay -S --needed ${AUR[*]}' < /dev/tty"
+}
+
+do_reboot() {
+    whiptail --title " Reboot " --yesno "Reboot now? Remove the USB drive." 10 50 || return 1
+    rm -f "$VARS"
+    umount -R /mnt && reboot
+}
+
+[[ $EUID -eq 0 ]] || { echo "Run as root."; exit 1; }
+[[ -d /sys/firmware/efi ]] || { echo "Boot the ISO in UEFI mode."; exit 1; }
+
+STEPS=(do_prep do_mirrors do_partition do_mount do_pacstrap do_config do_services do_bootloader do_users do_aur do_reboot)
+NEXT=1
+while true; do
+    CHOICE=$(whiptail --title " ARCH LINUX INSTALLER " --default-item "$NEXT" --menu "Steps:" 20 60 11 \
+        1 "Keys, time and network" 2 "Mirrors and multilib" 3 "Partitioning" \
+        4 "Format and mount" 5 "Pacstrap" 6 "System and locale" \
+        7 "Drivers and services" 8 "Bootloader" 9 "Passwords and user" \
+        10 "AUR packages" 11 "Reboot" 3>&1 1>&2 2>&3) || exit 0
+    clear
+    "${STEPS[CHOICE-1]}" && NEXT=$((CHOICE + 1))
+    pause
+done
