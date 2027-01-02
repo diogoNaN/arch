@@ -8,16 +8,13 @@ TIMEZONE="America/Sao_Paulo"
 VARS=/tmp/inst_vars
 
 # ---------- Packages ----------
-BASE=(base base-devel linux linux-firmware networkmanager nano zram-generator)
+BASE=(base base-devel linux linux-firmware-amd linux-firmware-nvidia linux-firmware-other linux-firmware-realtek linux-firmware-whence networkmanager nano zram-generator)
 VIDEO=(nvidia-open lib32-nvidia-utils libva-nvidia-driver)
-GNOME=(gdm gnome-control-center gnome-console gnome-text-editor gnome-tweaks
-       gnome-shell-extensions extension-manager gnome-keyring gnome-disk-utility
-       gnome-calculator nautilus loupe papers file-roller resources xdg-user-dirs-gtk
-       gvfs-mtp pipewire-pulse noto-fonts-emoji mpv)
+GNOME=(gdm gnome-control-center gnome-console gnome-text-editor gnome-tweaks gnome-shell-extensions extension-manager gnome-keyring gnome-disk-utility gnome-calculator gnome-system-monitor nautilus loupe papers file-roller resources xdg-user-dirs-gtk gvfs-mtp pipewire-pulse pavucontrol noto-fonts-emoji mpv)
 TOOLS=(git zsh zsh-autosuggestions)
-DEV=(code nodejs npm yarn docker docker-buildx docker-compose)
+DEV=(code nodejs npm yarn docker docker-buildx docker-compose nvidia-container-toolkit)
 GAMES=(steam)
-AUR=(brave-bin heroic-games-launcher-bin)
+AUR=(pamac-aur brave-bin heroic-games-launcher-bin)
 
 export NEWT_COLORS='root=,black; window=,white; border=black,white; title=blue,white; button=black,cyan; actbutton=white,blue; listbox=black,white; actlistbox=white,blue'
 R="\e[0m"; Y="\e[1;33m"; G="\e[1;32m"; E="\e[1;31m"; C="\e[1;36m"
